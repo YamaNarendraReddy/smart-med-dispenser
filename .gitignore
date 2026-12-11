@@ -1,0 +1,26 @@
+# Zephyr / CMake build output
+build*/
+twister-out*/
+*.o
+*.obj
+*.elf
+*.bin
+*.hex
+*.map
+compile_commands.json
+CMakeCache.txt
+CMakeFiles/
+
+# Python / tooling caches
+__pycache__/
+*.pyc
+.west/
+.venv/
+venv/
+
+# Editor / OS cruft
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store

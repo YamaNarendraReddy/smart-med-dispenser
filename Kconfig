@@ -1,0 +1,76 @@
+menu "Smart Med Dispenser"
+
+config MED_NUM_SLOTS
+	int "Number of medication carousel slots"
+	default 7
+	range 1 31
+
+config MED_STEPS_PER_SLOT
+	int "Stepper microsteps per medication slot"
+	default 400
+	range 10 50000
+
+config MED_STEP_INTERVAL_US
+	int "Stepper step interval in microseconds"
+	default 1500
+	range 200 50000
+
+config MED_SOLENOID_MAX_ON_MS
+	int "Maximum solenoid energize duration in milliseconds (thermal cutoff)"
+	default 5000
+	range 500 15000
+
+config MED_UNLOCK_IDLE_TIMEOUT_MS
+	int "Auto-relock / idle timeout after dispense in milliseconds"
+	default 30000
+	range 2000 300000
+
+config MED_BROWNOUT_MV
+	int "INA219 anti-lockout brownout threshold in millivolts"
+	default 10500
+	range 3000 28000
+
+config MED_OVERCURRENT_MA
+	int "INA219 solenoid/motor over-current threshold in milliamps"
+	default 1800
+	range 100 10000
+
+config MED_POWER_POLL_MS
+	int "INA219 polling interval in milliseconds"
+	default 200
+	range 50 5000
+
+config MED_SIM_MOCK_PERIPHERALS
+	bool "Use software mocks for INA219, RFID, Biometric, Stepper, and Lock"
+	default n
+	help
+	  Enable mock/simulation backends so firmware and state machine can run
+	  on native_sim or esp32sim without physical I2C/SPI/UART hardware.
+
+config MED_ENABLE_NETWORKING
+	bool "Enable Wi-Fi and MQTT smart-plug automation"
+	default y
+
+config MED_WIFI_SSID
+	string "Wi-Fi SSID"
+	default "MedCare-AP"
+	depends on MED_ENABLE_NETWORKING
+
+config MED_WIFI_PSK
+	string "Wi-Fi PSK"
+	default "changeme123"
+	depends on MED_ENABLE_NETWORKING
+
+config MED_MQTT_BROKER_ADDR
+	string "MQTT Broker IPv4 address"
+	default "192.168.1.100"
+	depends on MED_ENABLE_NETWORKING
+
+config MED_MQTT_BROKER_PORT
+	int "MQTT Broker TCP port"
+	default 1883
+	depends on MED_ENABLE_NETWORKING
+
+endmenu
+
+source "Kconfig.zephyr"

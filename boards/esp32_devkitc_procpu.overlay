@@ -1,0 +1,55 @@
+/*
+ * Smart Med Dispenser DeviceTree Overlay for esp32_devkitc/esp32/procpu
+ */
+
+/ {
+	aliases {
+		stepper-glide = &stepper_glide;
+	};
+
+	stepper_glide: stepper_glide {
+		compatible = "zephyr,gpio-step-dir-stepper-ctrl";
+		step-gpios = <&gpio0 25 GPIO_ACTIVE_HIGH>;
+		dir-gpios = <&gpio0 26 GPIO_ACTIVE_HIGH>;
+		status = "okay";
+	};
+
+	zephyr,user {
+		stepper-en-gpios = <&gpio0 27 GPIO_ACTIVE_LOW>;
+		home-sw-gpios = <&gpio1 2 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+		solenoid-gpios = <&gpio1 0 GPIO_ACTIVE_HIGH>;
+		door-reed-gpios = <&gpio1 3 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+		buzzer-gpios = <&gpio1 1 GPIO_ACTIVE_HIGH>;
+		rfid-rst-gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
+	};
+};
+
+&i2c0 {
+	status = "okay";
+
+	ina219: ina219@40 {
+		compatible = "ti,ina219";
+		reg = <0x40>;
+		lsb-microamp = <100>;
+		shunt-milliohm = <100>;
+		brng = <1>; /* 32V FSR for 12V rail */
+		pg = <3>;   /* +/-320mV */
+		status = "okay";
+	};
+};
+
+&spi3 {
+	status = "okay";
+	cs-gpios = <&gpio0 5 GPIO_ACTIVE_LOW>;
+
+	mfrc522: mfrc522@0 {
+		compatible = "vnd,spi-device";
+		reg = <0>;
+		spi-max-frequency = <4000000>;
+	};
+};
+
+&uart2 {
+	status = "okay";
+	current-speed = <57600>;
+};
