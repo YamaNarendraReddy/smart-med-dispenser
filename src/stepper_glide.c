@@ -93,7 +93,11 @@ int stepper_glide_home(void)
 	LOG_INF("[SIM] Stepper homed to slot 0");
 	return 0;
 #else
+	const int32_t chunk = CONFIG_MED_HOME_CHUNK_STEPS;
 	const int32_t max_home_steps = (CONFIG_MED_NUM_SLOTS + 1) * CONFIG_MED_STEPS_PER_SLOT;
+	/* Nominal chunk time plus margin; only hit when a step event is lost. */
+	const k_timeout_t chunk_timeout =
+		K_MSEC((chunk * CONFIG_MED_STEP_INTERVAL_US) / 1000 + 250);
 	int32_t steps_taken = 0;
 	int rc = 0;
 
@@ -102,15 +106,15 @@ int stepper_glide_home(void)
 
 	while (gpio_pin_get_dt(&home_sw_gpio) == 0 && steps_taken < max_home_steps) {
 		k_sem_reset(&move_done_sem);
-		rc = stepper_ctrl_move_by(stepper_dev, -10);
+		rc = stepper_ctrl_move_by(stepper_dev, -chunk);
 		if (rc < 0) {
 			break;
 		}
-		if (k_sem_take(&move_done_sem, K_MSEC(500)) < 0) {
+		if (k_sem_take(&move_done_sem, chunk_timeout) < 0) {
 			rc = -ETIMEDOUT;
 			break;
 		}
-		steps_taken += 10;
+		steps_taken += chunk;
 	}
 
 	if (rc == 0 && gpio_pin_get_dt(&home_sw_gpio) == 1) {

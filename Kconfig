@@ -15,6 +15,14 @@ config MED_STEP_INTERVAL_US
 	default 1500
 	range 200 50000
 
+config MED_HOME_CHUNK_STEPS
+	int "Steps moved per homing poll chunk"
+	default 100
+	range 10 1000
+	help
+	  Homing moves toward the limit switch in chunks of this many steps so
+	  the switch is checked regularly without stalling the FSM for too long.
+
 config MED_SOLENOID_MAX_ON_MS
 	int "Maximum solenoid energize duration in milliseconds (thermal cutoff)"
 	default 5000
@@ -70,6 +78,42 @@ config MED_MQTT_BROKER_PORT
 	int "MQTT Broker TCP port"
 	default 1883
 	depends on MED_ENABLE_NETWORKING
+
+config MED_SMART_PLUG_TOPIC
+	string "Tasmota command topic for the smart plug"
+	default "cmnd/smartplug/POWER"
+	depends on MED_ENABLE_NETWORKING
+	help
+	  Tasmota command topics are cmnd/<device-topic>/<COMMAND>. Set this to
+	  match the plug's configured topic.
+
+config MED_MQTT_USERNAME
+	string "MQTT username (optional)"
+	default ""
+	depends on MED_ENABLE_NETWORKING
+
+config MED_MQTT_PASSWORD
+	string "MQTT password (optional)"
+	default ""
+	depends on MED_ENABLE_NETWORKING
+
+config MED_ALLOW_REMOTE_UNLOCK
+	bool "Allow emergency unlock from MQTT"
+	default n
+	depends on MED_ENABLE_NETWORKING
+	help
+	  Remote unlock is disabled by default: a plaintext MQTT broker must not
+	  be able to open a medication cabinet. Enable only with TLS/credentials
+	  and a trusted broker.
+
+config MED_SHELL_SIM_COMMANDS
+	bool "Expose simulation/bypass shell commands"
+	default y if MED_SIM_MOCK_PERIPHERALS
+	default n
+	help
+	  When enabled, the shell exposes commands that inject fake power/auth
+	  events or force an unlock. Leave disabled on production hardware so a
+	  serial console cannot bypass authentication.
 
 endmenu
 

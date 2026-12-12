@@ -14,6 +14,8 @@ extern "C" {
 #endif
 
 int dispenser_fsm_init(void);
+/* Reinitialize module state without starting the FSM thread (tests). */
+void dispenser_fsm_reset(void);
 enum med_fsm_state dispenser_fsm_get_state(void);
 struct telemetry_evt dispenser_fsm_get_telemetry(void);
 

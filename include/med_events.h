@@ -18,6 +18,7 @@ enum power_state {
 	POWER_OK = 0,
 	POWER_BROWNOUT,
 	POWER_OVERCURRENT,
+	POWER_UNKNOWN,
 };
 
 struct power_evt {

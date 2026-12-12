@@ -15,10 +15,10 @@ LOG_MODULE_REGISTER(power_guard, LOG_LEVEL_INF);
 #define FAULT_DEBOUNCE_SAMPLES 3
 
 static struct power_evt latest_evt = {
-	.bus_mv = 12000,
-	.current_ma = 120,
-	.power_mw = 1440,
-	.state = POWER_OK,
+	.bus_mv = 0,
+	.current_ma = 0,
+	.power_mw = 0,
+	.state = POWER_UNKNOWN,
 };
 
 static struct k_mutex pwr_lock;
@@ -148,10 +148,14 @@ int power_guard_init(void)
 
 #if !IS_ENABLED(CONFIG_MED_SIM_MOCK_PERIPHERALS) && DT_HAS_COMPAT_STATUS_OKAY(ti_ina219)
 	if (!device_is_ready(ina219_dev)) {
-		LOG_ERR("INA219 device not ready");
+		LOG_ERR("INA219 device not ready; latching power state UNKNOWN");
+		latest_evt.state = POWER_UNKNOWN;
+		/* Fail-safe: the FSM will refuse to lock with an unknown rail. */
 		return -ENODEV;
 	}
 #endif
+	/* Take one synchronous sample so the FSM never starts on a stale OK. */
+	power_guard_poll_once();
 	k_thread_start(power_guard_tid);
 	LOG_INF("Power guard initialized (brownout < %d mV, overcurrent > %d mA)",
 		CONFIG_MED_BROWNOUT_MV, CONFIG_MED_OVERCURRENT_MA);

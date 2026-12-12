@@ -28,7 +28,14 @@ ZBUS_CHAN_DEFINE(telemetry_chan, struct telemetry_evt, NULL, NULL, ZBUS_OBSERVER
 			       .door_open = false, .smartplug_on = false, .bus_mv = 12000,
 			       .current_ma = 120));
 
-ZBUS_SUBSCRIBER_DEFINE(fsm_sub, 8);
+ZBUS_MSG_SUBSCRIBER_DEFINE(fsm_sub);
+
+/* Largest subscribed message wins; zbus copies message_size bytes. */
+union fsm_message {
+	struct power_evt power;
+	struct auth_evt auth;
+	struct med_cmd_evt cmd;
+};
 
 static enum med_fsm_state fsm_state = FSM_HOMING;
 static uint8_t pending_slot;
@@ -36,6 +43,9 @@ static bool smartplug_on;
 static bool door_was_opened;
 static int64_t state_entered_ms;
 static struct k_mutex fsm_lock;
+/* Snapshot lets telemetry readers avoid blocking on long actuator moves. */
+static struct telemetry_evt telemetry_snapshot;
+static struct k_mutex telemetry_lock;
 
 const char *med_fsm_state_str(enum med_fsm_state state)
 {
@@ -68,8 +78,10 @@ const char *med_power_state_str(enum power_state state)
 		return "BROWNOUT";
 	case POWER_OVERCURRENT:
 		return "OVERCURRENT";
-	default:
+	case POWER_UNKNOWN:
 		return "UNKNOWN";
+	default:
+		return "INVALID";
 	}
 }
 
@@ -85,6 +97,10 @@ static void publish_telemetry(void)
 		.bus_mv = pwr.bus_mv,
 		.current_ma = pwr.current_ma,
 	};
+
+	k_mutex_lock(&telemetry_lock, K_FOREVER);
+	telemetry_snapshot = tel;
+	k_mutex_unlock(&telemetry_lock);
 
 	zbus_chan_pub(&telemetry_chan, &tel, K_MSEC(50));
 }
@@ -111,6 +127,7 @@ void dispenser_fsm_process_power_evt(const struct power_evt *evt)
 	} else if (fsm_state == FSM_POWER_SAFE_UNLOCK) {
 		if (!solenoid_lock_is_door_open()) {
 			solenoid_lock_engage();
+			smartplug_on = false;
 			set_state(FSM_IDLE_LOCKED);
 		}
 	}
@@ -133,17 +150,25 @@ void dispenser_fsm_process_auth_evt(const struct auth_evt *evt)
 		return;
 	}
 
-	if (fsm_state == FSM_AUTH_WAIT || fsm_state == FSM_IDLE_LOCKED) {
-		set_state(FSM_DISPENSING);
-		if (stepper_glide_goto_slot(pending_slot) == 0) {
-			solenoid_lock_pulse_unlock();
-			door_was_opened = false;
-			smartplug_on = true;
-			set_state(FSM_UNLOCKED_READY);
-		} else {
-			LOG_ERR("Stepper glide failed for slot %u", pending_slot);
-			set_state(FSM_FAULT);
-		}
+	/*
+	 * Only a pending dose request may be authorized. Accepting a scan in
+	 * IDLE_LOCKED would dispense pending_slot (default 0) with no request.
+	 */
+	if (fsm_state != FSM_AUTH_WAIT) {
+		LOG_WRN("Authorized scan ignored in state %s", med_fsm_state_str(fsm_state));
+		k_mutex_unlock(&fsm_lock);
+		return;
+	}
+
+	set_state(FSM_DISPENSING);
+	if (stepper_glide_goto_slot(pending_slot) == 0) {
+		solenoid_lock_pulse_unlock();
+		door_was_opened = false;
+		smartplug_on = true;
+		set_state(FSM_UNLOCKED_READY);
+	} else {
+		LOG_ERR("Stepper glide failed for slot %u", pending_slot);
+		set_state(FSM_FAULT);
 	}
 
 	k_mutex_unlock(&fsm_lock);
@@ -170,11 +195,18 @@ void dispenser_fsm_process_cmd_evt(const struct med_cmd_evt *evt)
 		break;
 
 	case MED_CMD_REQUEST_DOSE:
-		if (fsm_state == FSM_IDLE_LOCKED && evt->target_slot < CONFIG_MED_NUM_SLOTS) {
-			pending_slot = evt->target_slot;
-			smartplug_on = true; /* Turn on bedside lamp / reminder plug */
-			set_state(FSM_AUTH_WAIT);
+		if (fsm_state != FSM_IDLE_LOCKED) {
+			LOG_WRN("Dose request ignored in state %s",
+				med_fsm_state_str(fsm_state));
+			break;
 		}
+		if (evt->target_slot >= CONFIG_MED_NUM_SLOTS) {
+			LOG_ERR("Dose request for invalid slot %u", evt->target_slot);
+			break;
+		}
+		pending_slot = evt->target_slot;
+		smartplug_on = true; /* Turn on bedside lamp / reminder plug */
+		set_state(FSM_AUTH_WAIT);
 		break;
 
 	case MED_CMD_EMERGENCY_UNLOCK:
@@ -202,12 +234,22 @@ void dispenser_fsm_tick(void)
 	k_mutex_lock(&fsm_lock, K_FOREVER);
 	elapsed = k_uptime_get() - state_entered_ms;
 
-	if (fsm_state == FSM_UNLOCKED_READY) {
+	if (fsm_state == FSM_POWER_SAFE_UNLOCK) {
+		/*
+		 * Recovery may happen while the door is open: no new power event
+		 * arrives when it later closes, so finish the transition here.
+		 */
+		if (power_guard_is_safe() && !solenoid_lock_is_door_open()) {
+			solenoid_lock_engage();
+			smartplug_on = false;
+			set_state(FSM_IDLE_LOCKED);
+		}
+	} else if (fsm_state == FSM_UNLOCKED_READY) {
 		bool open = solenoid_lock_is_door_open();
 
 		if (open) {
 			door_was_opened = true;
-		} else if (door_was_opened || elapsed >= CONFIG_MED_UNLOCK_IDLE_TIMEOUT_MS) {
+		} else if (door_was_opened) {
 			if (power_guard_is_safe()) {
 				solenoid_lock_engage();
 				smartplug_on = false;
@@ -215,6 +257,12 @@ void dispenser_fsm_tick(void)
 			} else {
 				set_state(FSM_POWER_SAFE_UNLOCK);
 			}
+		} else if (solenoid_lock_is_locked() ||
+			   elapsed >= CONFIG_MED_UNLOCK_IDLE_TIMEOUT_MS) {
+			/* Pulse ended before the door opened: re-arm the request. */
+			LOG_WRN("Unlock window expired before door opened");
+			smartplug_on = false;
+			set_state(FSM_IDLE_LOCKED);
 		}
 	} else if (fsm_state == FSM_AUTH_WAIT && elapsed >= CONFIG_MED_UNLOCK_IDLE_TIMEOUT_MS) {
 		LOG_WRN("Auth wait timed out; returning to IDLE_LOCKED");
@@ -232,27 +280,20 @@ static void fsm_thread_fn(void *p1, void *p2, void *p3)
 	ARG_UNUSED(p3);
 
 	const struct zbus_channel *chan;
+	union fsm_message msg;
 	struct med_cmd_evt home_cmd = { .cmd = MED_CMD_HOME, .target_slot = 0 };
 
 	dispenser_fsm_process_cmd_evt(&home_cmd);
 
 	while (1) {
-		if (zbus_sub_wait(&fsm_sub, &chan, K_MSEC(250)) == 0) {
+		/* Message subscriber: every published event is queued, not merged. */
+		if (zbus_sub_wait_msg(&fsm_sub, &chan, &msg, K_MSEC(250)) == 0) {
 			if (chan == &power_evt_chan) {
-				struct power_evt evt;
-				if (zbus_chan_read(&power_evt_chan, &evt, K_MSEC(20)) == 0) {
-					dispenser_fsm_process_power_evt(&evt);
-				}
+				dispenser_fsm_process_power_evt(&msg.power);
 			} else if (chan == &auth_evt_chan) {
-				struct auth_evt evt;
-				if (zbus_chan_read(&auth_evt_chan, &evt, K_MSEC(20)) == 0) {
-					dispenser_fsm_process_auth_evt(&evt);
-				}
+				dispenser_fsm_process_auth_evt(&msg.auth);
 			} else if (chan == &cmd_chan) {
-				struct med_cmd_evt evt;
-				if (zbus_chan_read(&cmd_chan, &evt, K_MSEC(20)) == 0) {
-					dispenser_fsm_process_cmd_evt(&evt);
-				}
+				dispenser_fsm_process_cmd_evt(&msg.cmd);
 			}
 		}
 		dispenser_fsm_tick();
@@ -261,10 +302,29 @@ static void fsm_thread_fn(void *p1, void *p2, void *p3)
 
 K_THREAD_DEFINE(fsm_tid, 2048, fsm_thread_fn, NULL, NULL, NULL, 4, 0, K_TICKS_FOREVER);
 
-int dispenser_fsm_init(void)
+void dispenser_fsm_reset(void)
 {
 	k_mutex_init(&fsm_lock);
+	k_mutex_init(&telemetry_lock);
+	fsm_state = FSM_HOMING;
+	pending_slot = 0;
+	smartplug_on = false;
+	door_was_opened = false;
 	state_entered_ms = k_uptime_get();
+	telemetry_snapshot = (struct telemetry_evt){
+		.fsm_state = fsm_state,
+		.current_slot = 0,
+		.locked = true,
+		.door_open = false,
+		.smartplug_on = false,
+		.bus_mv = 0,
+		.current_ma = 0,
+	};
+}
+
+int dispenser_fsm_init(void)
+{
+	dispenser_fsm_reset();
 	k_thread_start(fsm_tid);
 	LOG_INF("Dispenser FSM started");
 	return 0;
@@ -282,17 +342,19 @@ enum med_fsm_state dispenser_fsm_get_state(void)
 
 struct telemetry_evt dispenser_fsm_get_telemetry(void)
 {
-	struct power_evt pwr = power_guard_get_latest();
 	struct telemetry_evt tel;
+	struct power_evt pwr;
 
-	k_mutex_lock(&fsm_lock, K_FOREVER);
-	tel.fsm_state = fsm_state;
+	k_mutex_lock(&telemetry_lock, K_FOREVER);
+	tel = telemetry_snapshot;
+	k_mutex_unlock(&telemetry_lock);
+
+	/* Refresh sensor/GPIO-backed fields without taking the FSM lock. */
+	pwr = power_guard_get_latest();
 	tel.current_slot = stepper_glide_current_slot();
 	tel.locked = solenoid_lock_is_locked();
 	tel.door_open = solenoid_lock_is_door_open();
-	tel.smartplug_on = smartplug_on;
 	tel.bus_mv = pwr.bus_mv;
 	tel.current_ma = pwr.current_ma;
-	k_mutex_unlock(&fsm_lock);
 	return tel;
 }

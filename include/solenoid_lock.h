@@ -18,6 +18,8 @@ void solenoid_lock_engage(void);
 bool solenoid_lock_is_locked(void);
 bool solenoid_lock_is_door_open(void);
 void solenoid_lock_sim_set_door(bool open);
+/* Simulate the thermal/pulse cutoff (tests). */
+void solenoid_lock_sim_cutoff(void);
 
 #ifdef __cplusplus
 }
